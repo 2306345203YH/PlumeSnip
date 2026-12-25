@@ -1,0 +1,44 @@
+[package]
+name = "plumesnip"
+version = "1.2.0"
+edition = "2024"
+description = "帧羽 · Windows 截图与标注"
+
+[dependencies]
+arboard = "3.7"
+base64 = "0.22"
+eframe = { version = "0.29.1", default-features = false, features = ["default_fonts", "glow"] }
+image = { version = "0.25.10", default-features = false, features = ["png", "jpeg", "gif", "bmp"] }
+raw-window-handle = "0.6"
+rfd = "0.15"
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+tempfile = "3"
+tiny-skia = { version = "0.11", default-features = false, features = ["std", "simd"] }
+windows-sys = { version = "0.61.2", features = [
+    "Win32_Foundation", "Win32_Graphics_Gdi", "Win32_Graphics_Dwm",
+    "Win32_System_LibraryLoader", "Win32_System_Mapi", "Win32_System_Threading",
+    "Win32_System_SystemInformation", "Win32_Storage_Xps", "Win32_UI_Controls_Dialogs",
+    "Win32_UI_Shell", "Win32_UI_HiDpi", "Win32_UI_Input_KeyboardAndMouse",
+    "Win32_UI_WindowsAndMessaging",
+] }
+windows = { version = "0.58", features = [
+    "implement", "ApplicationModel_DataTransfer", "Foundation", "Foundation_Collections", "Storage_Streams",
+    "Win32_System_Com", "Win32_UI_Accessibility", "Win32_Foundation", "Win32_UI_Shell", "Win32_System_WinRT",
+] }
+
+[dev-dependencies]
+windows-sys = { version = "0.61.2", features = ["Win32_System_StationsAndDesktops", "Win32_Security"] }
+
+[build-dependencies]
+winresource = "0.1"
+
+[patch.crates-io]
+# Backport the idle event loop fix for hidden Windows editors.
+eframe = { path = "vendor/eframe" }
+
+[profile.release]
+strip = true
+
+
+
