@@ -1,4 +1,4 @@
-PlumeSnip 1.2.0 | Windows x86_64 | Rust dependency notices
+PlumeSnip 1.2.1 | Windows x86_64 | Rust dependency notices
 
 ------------------------------------------------------------------------
 ab_glyph 0.2.33   Apache-2.0

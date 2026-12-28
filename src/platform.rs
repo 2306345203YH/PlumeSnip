@@ -40,7 +40,7 @@ pub fn hide_window(token: usize) {
     unsafe { ShowWindow(token as HWND, SW_HIDE) };
 }
 
-pub fn restore_window(token: usize, focus: bool) {
+pub fn restore_window(token: usize) {
     if token == 0 {
         return;
     }
@@ -53,38 +53,6 @@ pub fn restore_window(token: usize, focus: bool) {
             SW_SHOW
         };
         ShowWindowAsync(hwnd, command);
-        if focus {
-            SetForegroundWindow(hwnd);
-        }
-    }
-}
-
-pub fn wake_minimized_window(token: usize) {
-    if token == 0 {
-        return;
-    }
-    // SAFETY: this only wakes our own UI; foreground target was captured before this call.
-    unsafe {
-        let hwnd = token as HWND;
-        if IsIconic(hwnd) != 0 {
-            ShowWindowAsync(hwnd, SW_SHOWNOACTIVATE);
-        }
-    }
-}
-
-pub fn show_window_without_activation(token: usize) {
-    if token == 0 {
-        return;
-    }
-    // SAFETY: the borrowed handle is our main window. Queue a show/restore without
-    // stealing focus from the foreground window being captured by a global shortcut.
-    unsafe {
-        let hwnd = token as HWND;
-        let command = if IsIconic(hwnd) != 0 {
-            SW_SHOWNOACTIVATE
-        } else {
-            SW_SHOWNA
-        };
-        ShowWindowAsync(hwnd, command);
+        SetForegroundWindow(hwnd);
     }
 }

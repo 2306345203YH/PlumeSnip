@@ -36,6 +36,7 @@ fn main() {
     let options = eframe::NativeOptions {
         centered: true,
         viewport: egui::ViewportBuilder::default()
+            .with_visible(!matches!(start, Start::Capture))
             .with_inner_size([884., 540.])
             .with_min_inner_size([680., 380.])
             .with_icon(

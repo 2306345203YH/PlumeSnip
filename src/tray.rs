@@ -3,8 +3,7 @@ use std::{
     mem::{size_of, zeroed},
     ptr::null_mut,
     sync::{
-        Arc, OnceLock,
-        atomic::{AtomicBool, Ordering},
+        OnceLock,
         mpsc::{self, Receiver, Sender},
     },
     thread::{self, JoinHandle},
@@ -64,15 +63,11 @@ impl TrayService {
         unsafe { Shell_NotifyIconW(NIM_MODIFY, &data) != 0 }
     }
 
-    pub fn new(
-        ctx: eframe::egui::Context,
-        main_window: usize,
-        hidden: Arc<AtomicBool>,
-    ) -> Result<Self, String> {
+    pub fn new(ctx: eframe::egui::Context) -> Result<Self, String> {
         let (sender, events) = mpsc::channel();
         let (ready_tx, ready_rx) = mpsc::channel();
         let worker = thread::spawn(move || {
-            if let Err(error) = run(ctx, main_window, hidden, sender, &ready_tx) {
+            if let Err(error) = run(ctx, sender, &ready_tx) {
                 let _ = ready_tx.send(Err(error));
             }
         });
@@ -106,8 +101,6 @@ impl Drop for TrayService {
 
 struct State {
     ctx: eframe::egui::Context,
-    main_window: usize,
-    hidden: Arc<AtomicBool>,
     events: Sender<TrayEvent>,
     data: NOTIFYICONDATAW,
     taskbar_created: u32,
@@ -116,19 +109,10 @@ struct State {
 
 impl State {
     fn emit(&self, event: TrayEvent) {
-        if crate::capture::cancel_active() {
-            // The worker will restore the editor after the overlay has gone.
-            // Showing it now can expose an editor still waiting for its image.
-            if event != TrayEvent::New {
-                let _ = self.events.send(event);
-                self.ctx.request_repaint();
-            }
+        if crate::capture::cancel_active() && event == TrayEvent::New {
             return;
         }
-        self.hidden.store(false, Ordering::Release);
         let _ = self.events.send(event);
-        // A hidden winit window cannot process egui repaint requests on its own.
-        crate::platform::show_window_without_activation(self.main_window);
         self.ctx.request_repaint();
     }
 
@@ -269,8 +253,6 @@ impl Drop for OwnedWindow {
 
 fn run(
     ctx: eframe::egui::Context,
-    main_window: usize,
-    hidden: Arc<AtomicBool>,
     events: Sender<TrayEvent>,
     ready: &Sender<Result<usize, String>>,
 ) -> Result<(), String> {
@@ -313,8 +295,6 @@ fn run(
         data.szTip[..tip.len()].copy_from_slice(&tip);
         let state = Box::into_raw(Box::new(State {
             ctx,
-            main_window,
-            hidden,
             events,
             data,
             taskbar_created,
@@ -369,15 +349,13 @@ mod tests {
     #[test]
     #[ignore = "requires a running Windows notification area"]
     fn tray_service_dispatches_open_exit_and_shuts_down() {
-        let hidden = Arc::new(AtomicBool::new(true));
-        let tray = TrayService::new(eframe::egui::Context::default(), 0, hidden.clone()).unwrap();
+        let tray = TrayService::new(eframe::egui::Context::default()).unwrap();
         // SAFETY: exercise commands on our own test service, without injecting user input.
         unsafe { PostMessageW(tray.window as HWND, WM_COMMAND, OPEN, 0) };
         assert_eq!(
             tray.events.recv_timeout(Duration::from_secs(2)).unwrap(),
             TrayEvent::Open
         );
-        assert!(!hidden.load(Ordering::Acquire));
         unsafe { PostMessageW(tray.window as HWND, WM_COMMAND, EXIT, 0) };
         assert_eq!(
             tray.events.recv_timeout(Duration::from_secs(2)).unwrap(),

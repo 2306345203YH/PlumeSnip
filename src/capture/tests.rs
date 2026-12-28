@@ -107,11 +107,9 @@ fn shade_only_changes_preview() {
     let sel = selection(Mode::Full);
     let region = sel.region().unwrap().unwrap();
     let source = backdrop();
-    let shade = source
-        .shaded()
-        .unwrap()
-        .finish(&region, false, None)
-        .unwrap();
+    let mut shade = Surface::new(sel.screen.right, sel.screen.bottom).unwrap();
+    source.shade_into(&mut shade).unwrap();
+    let shade = shade.finish(&region, false, None).unwrap();
     let image = source.finish(&region, false, None).unwrap();
     assert_eq!(image[(7, 6)].0, [11, 52, 193, 255]);
     assert!(shade[(7, 6)].0[2] < 193);

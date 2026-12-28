@@ -1,10 +1,6 @@
 use std::{
     ptr::null_mut,
-    sync::{
-        Arc,
-        atomic::{AtomicBool, Ordering},
-        mpsc::{self, Receiver, Sender},
-    },
+    sync::mpsc::{self, Receiver, Sender},
     thread::{self, JoinHandle},
 };
 
@@ -90,12 +86,12 @@ struct Command {
 pub struct HotkeyService {
     commands: Sender<Command>,
     thread_id: u32,
-    pub events: Receiver<bool>,
+    pub events: Receiver<()>,
     worker: Option<JoinHandle<()>>,
 }
 
 impl HotkeyService {
-    pub fn new(ctx: eframe::egui::Context, window: usize, hidden_in_tray: Arc<AtomicBool>) -> Self {
+    pub fn new(ctx: eframe::egui::Context) -> Self {
         let (commands, receiver) = mpsc::channel::<Command>();
         let (events_tx, events) = mpsc::channel();
         let (ready_tx, ready_rx) = mpsc::channel();
@@ -133,13 +129,7 @@ impl HotkeyService {
                         if crate::capture::cancel_active() {
                             continue;
                         }
-                        let in_tray = hidden_in_tray.swap(false, Ordering::AcqRel);
-                        let _ = events_tx.send(in_tray);
-                        if in_tray {
-                            crate::platform::show_window_without_activation(window);
-                        } else {
-                            crate::platform::wake_minimized_window(window);
-                        }
+                        let _ = events_tx.send(());
                         ctx.request_repaint();
                     }
                     _ => {}
@@ -336,7 +326,7 @@ mod tests {
     #[test]
     fn blocking_worker_publishes_its_queue_and_stops_on_drop() {
         // Registration itself is covered by the ignored desktop test below.
-        let service = HotkeyService::new(eframe::egui::Context::default(), 0, Arc::default());
+        let service = HotkeyService::new(eframe::egui::Context::default());
         assert_ne!(service.thread_id, 0);
         drop(service); // must post WM_QUIT and join without hanging
     }
@@ -344,9 +334,8 @@ mod tests {
     #[test]
     #[ignore = "checks Win+Shift+S registration and tray dispatch without sending keystrokes"]
     fn switching_bindings_restores_the_saved_key_and_routes_tray_capture() {
-        let hidden = Arc::new(AtomicBool::new(true));
-        let service = HotkeyService::new(eframe::egui::Context::default(), 0, hidden);
-        let other = HotkeyService::new(eframe::egui::Context::default(), 0, Arc::default());
+        let service = HotkeyService::new(eframe::egui::Context::default());
+        let other = HotkeyService::new(eframe::egui::Context::default());
         let custom = "Ctrl+Alt+Shift+F22";
         service.register(custom).unwrap();
         service.register("Win+Shift+S").unwrap();
@@ -360,12 +349,10 @@ mod tests {
             );
         };
         trigger();
-        assert!(
-            service
-                .events
-                .recv_timeout(std::time::Duration::from_secs(1))
-                .unwrap()
-        );
+        service
+            .events
+            .recv_timeout(std::time::Duration::from_secs(1))
+            .unwrap();
         crate::capture::begin();
         trigger();
         trigger();
@@ -383,9 +370,9 @@ mod tests {
     #[test]
     #[ignore = "temporarily registers Ctrl+Alt+Shift+F23/F24 on the Windows desktop"]
     fn registration_conflict_keeps_old_shortcut_and_releases_on_drop() {
-        let first = HotkeyService::new(eframe::egui::Context::default(), 0, Arc::default());
-        let second = HotkeyService::new(eframe::egui::Context::default(), 0, Arc::default());
-        let third = HotkeyService::new(eframe::egui::Context::default(), 0, Arc::default());
+        let first = HotkeyService::new(eframe::egui::Context::default());
+        let second = HotkeyService::new(eframe::egui::Context::default());
+        let third = HotkeyService::new(eframe::egui::Context::default());
         first.register("Ctrl+Alt+Shift+F23").unwrap();
         second.register("Ctrl+Alt+Shift+F24").unwrap();
         assert!(second.register("Ctrl+Alt+Shift+F23").is_err());

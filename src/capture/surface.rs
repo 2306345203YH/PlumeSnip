@@ -5,9 +5,39 @@ pub(super) struct Surface {
     pub dc: HDC,
     bitmap: HBITMAP,
     previous: HGDIOBJ,
-    pixels: *const [u8; 4],
+    pixels: *mut [u8; 4],
     width: i32,
     height: i32,
+}
+
+// Only this exclusive borrow crosses threads. The thread that created the
+// memory DCs stays alive, and joins the copy before painting or freeing them.
+pub(super) struct ScreenCopy<'a> {
+    pub frame: &'a mut Surface,
+    pub shade: Option<&'a mut Surface>,
+}
+
+// SAFETY: the DCs cannot be used by the owner for the lifetime of this borrow.
+unsafe impl Send for ScreenCopy<'_> {}
+
+impl ScreenCopy<'_> {
+    pub fn run(self, desktop: RECT) -> Result<(), String> {
+        unsafe {
+            if SetThreadDpiAwarenessContext(DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2).is_null() {
+                return Err(last_error("切换到物理像素坐标"));
+            }
+        }
+        let result = self.frame.capture(desktop).and_then(|()| {
+            if let Some(shade) = self.shade {
+                self.frame.shade_into(shade)?;
+            }
+            Ok(())
+        });
+        if unsafe { GdiFlush() } == 0 {
+            return Err(last_error("同步取景画面"));
+        }
+        result
+    }
 }
 
 impl Drop for Surface {
@@ -64,8 +94,7 @@ impl Surface {
         }
     }
 
-    pub fn capture(desktop: RECT) -> Result<Self, String> {
-        let surface = Self::new(desktop.right - desktop.left, desktop.bottom - desktop.top)?;
+    pub fn capture(&mut self, desktop: RECT) -> Result<(), String> {
         unsafe {
             DwmFlush();
             let screen = GetDC(null_mut());
@@ -73,11 +102,11 @@ impl Surface {
                 return Err(last_error("访问桌面"));
             }
             let copied = BitBlt(
-                surface.dc,
+                self.dc,
                 0,
                 0,
-                surface.width,
-                surface.height,
+                self.width,
+                self.height,
                 screen,
                 desktop.left,
                 desktop.top,
@@ -89,35 +118,23 @@ impl Surface {
                 return Err(error);
             }
         }
-        Ok(surface)
+        Ok(())
     }
 
-    pub fn shaded(&self) -> Result<Self, String> {
-        let result = Self::new(self.width, self.height)?;
-        unsafe {
-            let opacity = BLENDFUNCTION {
-                SourceConstantAlpha: 145,
-                ..Default::default()
-            };
-            if PatBlt(result.dc, 0, 0, self.width, self.height, BLACKNESS) == 0
-                || AlphaBlend(
-                    result.dc,
-                    0,
-                    0,
-                    self.width,
-                    self.height,
-                    self.dc,
-                    0,
-                    0,
-                    self.width,
-                    self.height,
-                    opacity,
-                ) == 0
-            {
-                return Err(last_error("绘制遮罩"));
-            }
+    pub fn shade_into(&self, result: &mut Self) -> Result<(), String> {
+        assert_eq!((self.width, self.height), (result.width, result.height));
+        if unsafe { GdiFlush() } == 0 {
+            return Err(last_error("读取遮罩像素"));
         }
-        Ok(result)
+        // Both top-down 32-bit DIBs have tightly packed rows. Scale the RGB
+        // channels in one pass instead of clearing and blending the desktop.
+        let len = self.width as usize * self.height as usize * 4;
+        let src = unsafe { std::slice::from_raw_parts(self.pixels.cast::<u8>(), len) };
+        let dst = unsafe { std::slice::from_raw_parts_mut(result.pixels.cast::<u8>(), len) };
+        for (out, &byte) in dst.iter_mut().zip(src) {
+            *out = ((u16::from(byte) * 145 + 127) / 255) as u8;
+        }
+        Ok(())
     }
 
     pub fn copy_to(&self, dest: HDC, rect: RECT) -> Result<(), String> {

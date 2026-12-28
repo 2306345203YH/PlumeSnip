@@ -171,6 +171,9 @@ fn run_snips(repeat: bool) {
             assert!(!tile.is_null());
             UpdateWindow(tile);
             let overlay = wait_for("visible selection overlay", || {
+                if first {
+                    assert_eq!(IsWindowVisible(editor), 0, "editor flashed before --snip");
+                }
                 picker().filter(|&hwnd| IsWindowVisible(hwnd) != 0)
             });
             DestroyWindow(tile);
@@ -211,7 +214,9 @@ fn run_snips(repeat: bool) {
             let tray = window(pid, "PlumeSnip Tray", w!("PlumeSnipTrayService"), 0).unwrap();
             assert_ne!(PostMessageW(tray, WM_COMMAND, 3, 0), 0);
             select_tile(false);
-            wait_for("save prompt visible in the editor", prompt);
+            wait_for("save prompt visible in the editor", || {
+                prompt().filter(|&h| h == editor && IsWindowVisible(h) != 0)
+            });
             assert!(IsWindowEnabled(editor) != 0 && IsWindowVisible(editor) != 0);
             assert!(picker().is_none() && window(pid, "帧羽", w!("#32770"), 0).is_none());
             check_idle(&child.0, "save prompt");
@@ -252,6 +257,48 @@ fn default_close_hides_until_tray_open_or_exit() {
     let main = wait_for("editor", editor);
     let service = wait_for("tray service", tray);
     unsafe {
+        let picker = || window(pid, "帧羽 · 屏幕取景", w!("PlumeSnip.Selection"), 680);
+        let snip = |background: bool| {
+            let start = Instant::now();
+            assert_ne!(PostMessageW(service, WM_COMMAND, 3, 0), 0);
+            let mut flashed = false;
+            let overlay = loop {
+                if background && IsWindowVisible(main) != 0 {
+                    flashed = true;
+                }
+                if let Some(h) = picker().filter(|&h| IsWindowVisible(h) != 0) {
+                    break h;
+                }
+                assert!(
+                    start.elapsed() < Duration::from_secs(4),
+                    "snip failed to start"
+                );
+                thread::sleep(Duration::from_millis(1));
+            };
+            eprintln!(
+                "background={background}, overlay after {:?}, editor flashed={flashed}",
+                start.elapsed()
+            );
+            assert_eq!(IsWindowVisible(main), 0);
+            assert_ne!(PostMessageW(overlay, WM_KEYDOWN, VK_ESCAPE.into(), 1), 0);
+            wait_for("overlay closed", || picker().is_none().then_some(()));
+            if background {
+                for _ in 0..100 {
+                    flashed |= IsWindowVisible(main) != 0;
+                    thread::sleep(Duration::from_millis(2));
+                }
+                assert!(!flashed, "tray capture briefly showed the editor");
+            } else {
+                wait_for("editor after cancel", || {
+                    (IsWindowVisible(main) != 0).then_some(())
+                });
+            }
+        };
+        wait_for("initial display", || {
+            (IsWindowVisible(main) != 0).then_some(())
+        });
+        check_idle(&child.0, "ready");
+        snip(false);
         for command in [None, Some(OPEN), Some(EXIT)] {
             wait_for("visible editor", || {
                 (editor() == Some(main) && IsWindowVisible(main) != 0).then_some(())
@@ -269,6 +316,9 @@ fn default_close_hides_until_tray_open_or_exit() {
                 assert_ne!(PostMessageW(service, WM_COMMAND, command, 0), 0);
             } else {
                 check_idle(&child.0, "tray");
+                for _ in 0..3 {
+                    snip(true);
+                }
                 let mut relaunch = TestChild(
                     Command::new(env!("CARGO_BIN_EXE_plumesnip"))
                         .env("LOCALAPPDATA", root.path())

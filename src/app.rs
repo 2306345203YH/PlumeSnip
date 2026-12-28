@@ -16,16 +16,11 @@ use std::{
     borrow::Cow,
     path::PathBuf,
     process::Command,
-    sync::{
-        Arc,
-        atomic::{AtomicBool, Ordering},
-        mpsc::{self, Receiver},
-    },
+    sync::mpsc::{self, Receiver},
     time::{Duration, Instant},
 };
 use windows_sys::Win32::{
     Foundation::SYSTEMTIME,
-    Graphics::Dwm::DwmFlush,
     System::SystemInformation::GetLocalTime,
     UI::Input::KeyboardAndMouse::{GetAsyncKeyState, VK_ESCAPE},
 };
@@ -78,7 +73,7 @@ pub struct App {
     copy_at: Option<Instant>,
     hotkey: Option<HotkeyService>,
     tray: Option<TrayService>,
-    hidden: Arc<AtomicBool>,
+    hidden: bool,
     capturing: Option<Receiver<CaptureResult>>,
     pending: Option<Pending>,
     closing: bool,
@@ -101,7 +96,7 @@ fn copy_image(img: &RgbaImage) -> Result<(), String> {
 }
 
 fn capture_after_delay(prefs: &Settings) -> CaptureResult {
-    let wait = Duration::from_secs(prefs.delay.into()).max(Duration::from_millis(165));
+    let wait = Duration::from_secs(prefs.delay.into());
     let began = Instant::now();
     while began.elapsed() < wait {
         if capture::cancelled() || unsafe { GetAsyncKeyState(VK_ESCAPE as i32) } < 0 {
@@ -109,7 +104,6 @@ fn capture_after_delay(prefs: &Settings) -> CaptureResult {
         }
         std::thread::sleep(Duration::from_millis(16));
     }
-    unsafe { DwmFlush() };
     let shot = capture::snip_with_source(
         prefs.mode,
         prefs.dim,
@@ -139,8 +133,7 @@ impl App {
         };
         let hwnd = handle.hwnd.get() as usize;
         let prefs = Settings::read()?;
-        let hidden = Arc::new(AtomicBool::new(false));
-        let hotkey = (!child).then(|| HotkeyService::new(ctx.clone(), hwnd, hidden.clone()));
+        let hotkey = (!child).then(|| HotkeyService::new(ctx.clone()));
         let mut status = String::new();
         let mut shortcut_ready = false;
         if let Some(service) = &hotkey {
@@ -154,7 +147,7 @@ impl App {
         let tray = if child {
             None
         } else {
-            match TrayService::new(ctx.clone(), hwnd, hidden.clone()) {
+            match TrayService::new(ctx.clone()) {
                 Ok(tray) => Some(tray),
                 Err(e) => {
                     status = e;
@@ -182,7 +175,7 @@ impl App {
             copy_at: None,
             hotkey,
             tray,
-            hidden,
+            hidden: false,
             capturing: None,
             pending: None,
             closing: false,
@@ -215,23 +208,18 @@ impl App {
         let (tx, rx) = mpsc::channel();
         self.capturing = Some(rx);
         let prefs = self.prefs.clone();
-        let hwnd = self.hwnd;
         let ctx = ctx.clone();
         ctx.memory_mut(|m| m.close_popup());
-        let quick = self.quick;
         capture::begin();
-        platform::hide_window(hwnd);
+        if !self.hidden {
+            platform::hide_window(self.hwnd);
+        }
         std::thread::spawn(move || {
             // The window must be restored even if the capture worker panics.
             let result = std::panic::catch_unwind(|| capture_after_delay(&prefs))
                 .map_err(|_| "截图线程异常终止".to_owned())
                 .and_then(|result| result);
             let _ = tx.send(result);
-            if quick {
-                platform::show_window_without_activation(hwnd);
-            } else {
-                platform::restore_window(hwnd, true);
-            }
             ctx.request_repaint();
         });
     }
@@ -309,6 +297,12 @@ impl App {
         self.pending.is_some()
     }
 
+    fn show_editor(&mut self, ctx: &Context) {
+        self.hidden = false;
+        platform::restore_window(self.hwnd);
+        ctx.send_viewport_cmd(ViewportCommand::Focus);
+    }
+
     fn propose(&mut self, ctx: &Context, change: Pending) -> Result<(), String> {
         // The editor may still be hidden after a tray capture. Never open a
         // blocking native save prompt owned by that hidden window.
@@ -317,8 +311,7 @@ impl App {
             self.help = false;
             self.draft = None;
             ctx.memory_mut(|m| m.close_popup());
-            platform::restore_window(self.hwnd, true);
-            ctx.send_viewport_cmd(ViewportCommand::Focus);
+            self.show_editor(ctx);
             ctx.request_repaint();
             return Ok(());
         }
@@ -339,10 +332,14 @@ impl App {
                     result?;
                     self.status = "已复制到剪贴板".into();
                     if quick && self.tray.as_ref().is_some_and(TrayService::notify) {
-                        self.hidden.store(true, Ordering::Release);
-                        platform::hide_window(self.hwnd);
+                        if !self.hidden {
+                            self.hidden = true;
+                            platform::hide_window(self.hwnd);
+                        }
+                        return Ok(());
                     }
                 }
+                self.show_editor(ctx);
             }
         }
         Ok(())
@@ -369,13 +366,13 @@ impl App {
             }
             _ if self.confirming() => {
                 self.quick = false;
-                ctx.send_viewport_cmd(ViewportCommand::Focus);
+                self.show_editor(ctx);
             }
             Close if self.prefs.tray && self.tray.is_some() => {
                 self.draft = None;
                 self.help = false;
                 ctx.memory_mut(|m| m.close_popup());
-                self.hidden.store(true, Ordering::Release);
+                self.hidden = true;
                 platform::hide_window(self.hwnd);
             }
             Close | Quit => self.propose(ctx, Pending::Quit)?,
@@ -454,23 +451,14 @@ impl App {
             self.capturing = None;
             capture::end();
             let quick = std::mem::take(&mut self.quick);
-            if !quick {
-                ctx.send_viewport_cmd(ViewportCommand::Focus);
-            }
             if let Some((image, url)) = result? {
                 self.propose(ctx, Pending::Snip(image, url, quick))?;
             } else {
                 self.status = "已取消截图".into();
-                if quick {
-                    self.hidden.store(true, Ordering::Release);
-                    platform::hide_window(self.hwnd);
+                if !self.hidden {
+                    self.show_editor(ctx);
                 }
             }
-        }
-        // eframe shows the window unconditionally after the first rendered frame.
-        if matches!(self.start, Some(Start::Capture)) && ctx.cumulative_pass_nr() == 0 {
-            ctx.request_repaint();
-            return Ok(());
         }
         if let Some(start) = self.start.take() {
             match start {
@@ -482,32 +470,32 @@ impl App {
                 }
             }
         }
-        if let Some(tray) = &self.tray {
-            while let Ok(event) = tray.events.try_recv() {
-                match event {
-                    TrayEvent::Open | TrayEvent::Exit => {
-                        if self.hidden.swap(false, Ordering::AcqRel) {
-                            platform::restore_window(self.hwnd, true);
-                        }
-                        ctx.send_viewport_cmd(ViewportCommand::Focus);
-                        if event == TrayEvent::Exit {
-                            self.action = Some(Action::Quit);
-                        }
+        while let Some(event) = self
+            .tray
+            .as_ref()
+            .and_then(|tray| tray.events.try_recv().ok())
+        {
+            match event {
+                TrayEvent::Open | TrayEvent::Exit => {
+                    self.show_editor(ctx);
+                    if event == TrayEvent::Exit {
+                        self.action = Some(Action::Quit);
                     }
-                    TrayEvent::New => self.action = Some(Action::New),
-                    TrayEvent::Error(e) => {
-                        self.status = e;
-                        self.prefs.tray = false;
-                    }
+                }
+                TrayEvent::New => self.action = Some(Action::New),
+                TrayEvent::Error(e) => {
+                    self.status = e;
+                    self.prefs.tray = false;
+                    self.show_editor(ctx);
                 }
             }
         }
-        if let Some(in_tray) = self
+        if let Some(()) = self
             .hotkey
             .as_ref()
             .and_then(|s| s.events.try_iter().last())
         {
-            self.quick = in_tray && self.prefs.auto_copy && !self.prefs.multi;
+            self.quick = self.hidden && self.prefs.auto_copy && !self.prefs.multi;
             self.action = Some(Action::New);
         }
         Ok(())
@@ -519,7 +507,9 @@ impl App {
             return Ok(());
         }
         self.update_title(ctx);
-        ui::draw(self, ctx);
+        if !self.hidden {
+            ui::draw(self, ctx);
+        }
         if !self.child && self.persisted != self.prefs && !ctx.input(|i| i.pointer.any_down()) {
             self.prefs
                 .write()
@@ -557,6 +547,7 @@ impl App {
 impl eframe::App for App {
     fn update(&mut self, ctx: &Context, frame: &mut eframe::Frame) {
         if let Err(e) = self.tick(ctx, frame) {
+            self.show_editor(ctx);
             rfd::MessageDialog::new()
                 .set_parent(frame)
                 .set_title("帧羽")

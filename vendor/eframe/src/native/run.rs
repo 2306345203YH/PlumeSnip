@@ -241,7 +241,18 @@ impl<T: WinitApp> ApplicationHandler<UserEvent> for WinitAppWrapper<T> {
                         if let Some(window_id) =
                             self.winit_app.window_id_from_viewport_id(viewport_id)
                         {
-                            Ok(EventResult::RepaintAt(window_id, when))
+                            // Hidden Windows editors may not receive WM_PAINT. Process
+                            // immediate wakeups here without bringing them on screen.
+                            if cfg!(windows)
+                                && when <= Instant::now()
+                                && self.winit_app.window(window_id).is_some_and(|w| {
+                                    w.is_visible() == Some(false) || w.is_minimized() == Some(true)
+                                })
+                            {
+                                self.winit_app.run_ui_and_paint(event_loop, window_id)
+                            } else {
+                                Ok(EventResult::RepaintAt(window_id, when))
+                            }
                         } else {
                             Ok(EventResult::Wait)
                         }

@@ -9,7 +9,7 @@ use image::RgbaImage;
 use std::{
     ptr::{null, null_mut},
     sync::atomic::{AtomicU8, Ordering},
-    time::{Duration, Instant},
+    time::Instant,
 };
 use surface::Surface;
 use toolbar::Toolbar;
@@ -321,7 +321,7 @@ struct Preview<'a> {
 }
 
 impl Preview<'_> {
-    fn draw(&self, hwnd: HWND, sel: &Selection) -> Result<(), String> {
+    fn compose(&self, sel: &Selection) -> Result<(), String> {
         let hover = if sel.path.is_empty() {
             self.toolbar.hit(sel.cursor)
         } else {
@@ -356,27 +356,21 @@ impl Preview<'_> {
             if sel.path.is_empty() {
                 self.toolbar.draw(dc, sel.mode, hover);
             }
+        }
+        Ok(())
+    }
+
+    fn present(&self, hwnd: HWND, screen: RECT) -> Result<(), String> {
+        unsafe {
             let target = GetDC(hwnd);
             if target.is_null() {
                 return Err(last_error("访问取景窗口"));
             }
-            let result = self.back.copy_to(target, sel.screen);
+            let result = self.back.copy_to(target, screen);
             ReleaseDC(hwnd, target);
             ValidateRect(hwnd, null());
             result
         }
-    }
-}
-
-fn fade_in(hwnd: HWND) {
-    unsafe {
-        let start = Instant::now();
-        while start.elapsed().as_millis() < 80 && !cancelled() {
-            let alpha = (start.elapsed().as_millis() * 255 / 80).clamp(1, 254) as u8;
-            SetLayeredWindowAttributes(hwnd, 0, alpha, LWA_ALPHA);
-            std::thread::sleep(Duration::from_millis(10));
-        }
-        SetLayeredWindowAttributes(hwnd, 0, 255, LWA_ALPHA);
     }
 }
 
@@ -388,6 +382,7 @@ fn interact(
 ) -> Result<Option<Region>, String> {
     let mut msg = MSG::default();
     let mut dragging = false;
+    let shown = Instant::now();
     unsafe {
         loop {
             match GetMessageW(&mut msg, null_mut(), 0, 0) {
@@ -414,8 +409,19 @@ fn interact(
                 WM_APP | WM_CLOSE | WM_RBUTTONDOWN | WM_CANCELMODE | WM_KILLFOCUS
                 | WM_DISPLAYCHANGE => return Ok(None),
                 WM_TIMER if msg.wParam == 1 => continue,
+                WM_TIMER if msg.wParam == 2 => {
+                    let alpha = (128 + shown.elapsed().as_millis() * 2).min(255) as u8;
+                    if SetLayeredWindowAttributes(hwnd, 0, alpha, LWA_ALPHA) == 0 {
+                        return Err(last_error("更新取景窗口透明度"));
+                    }
+                    if alpha == 255 {
+                        KillTimer(hwnd, 2);
+                    }
+                    continue;
+                }
                 WM_PAINT => {
-                    view.draw(hwnd, sel)?;
+                    view.compose(sel)?;
+                    view.present(hwnd, sel.screen)?;
                     continue;
                 }
                 WM_MOUSEMOVE | WM_LBUTTONDOWN | WM_LBUTTONUP => {
@@ -511,18 +517,11 @@ fn interact(
 
 fn choose(
     desktop: RECT,
-    snapshot: &Surface,
+    snapshot: &mut Surface,
     sel: &mut Selection,
     dim: bool,
     ink: [u8; 3],
 ) -> Result<Option<Region>, String> {
-    let mut view = Preview {
-        snapshot,
-        shade: if dim { Some(snapshot.shaded()?) } else { None },
-        back: Surface::new(sel.screen.right, sel.screen.bottom)?,
-        toolbar: Toolbar::new(sel.cursor, desktop)?,
-        ink,
-    };
     let mut motion: i32 = 0;
     let animate = unsafe {
         SystemParametersInfoW(SPI_GETCLIENTAREAANIMATION, 0, (&raw mut motion).cast(), 0);
@@ -531,8 +530,39 @@ fn choose(
     if cancelled() {
         return Ok(None);
     }
-    let overlay = create_overlay(desktop, animate)?;
+    let mut shade = dim
+        .then(|| Surface::new(sel.screen.right, sel.screen.bottom))
+        .transpose()?;
+    if unsafe { GdiFlush() } == 0 {
+        return Err(last_error("准备屏幕位图"));
+    }
+    let copy = surface::ScreenCopy {
+        frame: snapshot,
+        shade: shade.as_mut(),
+    };
+    let (overlay, toolbar, back) = std::thread::scope(|scope| -> Result<_, String> {
+        let worker = scope.spawn(move || copy.run(desktop));
+        // Creating an invisible window can run in parallel with the screen read.
+        let overlay = create_overlay(desktop, animate)?;
+        let toolbar = Toolbar::new(sel.cursor, desktop)?;
+        let back = Surface::new(sel.screen.right, sel.screen.bottom)?;
+        worker
+            .join()
+            .map_err(|_| "读取屏幕的线程异常终止".to_owned())??;
+        Ok((overlay, toolbar, back))
+    })?;
+    let mut view = Preview {
+        snapshot,
+        shade,
+        back,
+        toolbar,
+        ink,
+    };
     let hwnd = overlay.0;
+    view.compose(sel)?;
+    if cancelled() {
+        return Ok(None);
+    }
     unsafe {
         if animate && SetLayeredWindowAttributes(hwnd, 0, 1, LWA_ALPHA) == 0 {
             return Err(last_error("显示取景窗口"));
@@ -540,13 +570,20 @@ fn choose(
         if SetTimer(hwnd, 1, 40, None) == 0 {
             return Err(last_error("启动取景取消检查"));
         }
-        ShowWindow(hwnd, SW_SHOW);
+        // Present the prepared first frame before activating the window.
+        ShowWindow(hwnd, SW_SHOWNOACTIVATE);
+        view.present(hwnd, sel.screen)?;
+        if GdiFlush() == 0 {
+            return Err(last_error("显示取景首帧"));
+        }
+        if animate
+            && (SetLayeredWindowAttributes(hwnd, 0, 128, LWA_ALPHA) == 0
+                || SetTimer(hwnd, 2, 16, None) == 0)
+        {
+            return Err(last_error("启动取景渐显"));
+        }
         SetForegroundWindow(hwnd);
         SetFocus(hwnd);
-    }
-    view.draw(hwnd, sel)?;
-    if animate {
-        fade_in(hwnd);
     }
     interact(hwnd, desktop, sel, &mut view)
 }
@@ -582,7 +619,7 @@ pub fn snip_with_source(
         cursor.y -= top;
     }
     let desktop = windows.desktop;
-    let snapshot = Surface::capture(desktop)?;
+    let mut snapshot = Surface::new(desktop.right - desktop.left, desktop.bottom - desktop.top)?;
     let screen = RECT {
         left: 0,
         top: 0,
@@ -597,9 +634,10 @@ pub fn snip_with_source(
         path: vec![],
     };
     let region = if mode == Mode::Full {
+        snapshot.capture(desktop)?;
         sel.region()?
     } else {
-        choose(desktop, &snapshot, &mut sel, dim, ink)?
+        choose(desktop, &mut snapshot, &mut sel, dim, ink)?
     };
     let Some(region) = region else {
         return Ok(None);

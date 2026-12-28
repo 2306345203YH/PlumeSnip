@@ -2,13 +2,13 @@
 
 一款用 Rust 编写的 Windows 截图与标注工具。按快捷键框选屏幕，截图自动复制到剪贴板。支持多显示器、延迟截图、手写标注、裁剪和托盘常驻。
 
-**PlumeSnip 1.2.0** · Windows x64 · 中文界面
+**PlumeSnip 1.2.1** · Windows x64 · 中文界面
 
 功能以 Windows 10 经典截图工具和“截图和草图”为参照。未包含 Windows 11 新版的录屏和 OCR。
 
 ## 开始使用
 
-解压 `PlumeSnip-1.2.0-win64.zip`，运行 `PlumeSnip.exe`。使用源码时请先按下方步骤构建。
+解压 `PlumeSnip-1.2.1-win64.zip`，运行 `PlumeSnip.exe`。使用源码时请先按下方步骤构建。
 
 从拾图 SnipDesk 升级时，先保存要保留的截图，再从托盘退出旧版。帧羽会沿用原来的快捷键、后台运行和画笔设置。
 
@@ -20,6 +20,7 @@
 
 ## 多屏取景与取消
 
+- 选择“无延迟”时直接取景。从托盘使用全局快捷键时，编辑器会保持隐藏。按 Esc 可返回托盘，成功截图后点击通知可打开编辑器。
 - 取景时画面会暂时定格。可在副屏上直接拖选，也可以从一块屏幕拖到另一块。松开鼠标完成截图。
 - 按 **Esc** 或单击右键取消。主窗口取景或倒计时期间，再按一次全局截图快捷键也能取消。切换到其他窗口或更改显示器布局时，取景层自动退出。
 - 连续截图时，如果上一张尚未保存，编辑器会显示保存询问。选择“保存”或“不保存”继续，按 **Esc** 取消替换并保留上一张。
@@ -88,6 +89,6 @@ cargo test --release --locked -- --include-ignored --test-threads=1
 ## 开源来源
 
 - 全局快捷键、托盘、部分 Win32 辅助函数与剪贴板代码改编自 [Rust Screen](https://github.com/showdong7/rust-screen/tree/6683cf698872109ffc216afafa5342acf66eca73)，保留其 [MIT 许可](licenses/rust-screen.txt)。
-- 源码随附 [eframe 0.29.1](https://github.com/emilk/egui/tree/fe368bacc4a15697e347607e73a56c0299b3d42d/crates/eframe)。为解决 [Windows 隐藏窗口时 CPU 占用过高](https://github.com/emilk/egui/issues/7776)，调整了 `src/native/run.rs` 中等待重绘的逻辑。许可见依赖声明。
+- 源码随附 [eframe 0.29.1](https://github.com/emilk/egui/tree/fe368bacc4a15697e347607e73a56c0299b3d42d/crates/eframe)。调整了 `src/native/run.rs` 和 `src/native/epi_integration.rs`，让编辑器在隐藏时响应截图请求，避免首帧闪窗和 [Windows 后台空转](https://github.com/emilk/egui/issues/7776)。许可见依赖声明。
 - 工具图标及程序图标使用 [Lucide 0.468.0](https://github.com/lucide-icons/lucide/tree/0.468.0) 的字形和剪刀图标，见 [Lucide 许可](licenses/lucide.txt)。
 - 桌面界面使用 [egui 与 eframe](https://github.com/emilk/egui)，画布使用 [tiny-skia](https://github.com/linebender/tiny-skia)，系统接口使用 [windows-rs](https://github.com/microsoft/windows-rs)。详见 [依赖声明](licenses/dependencies.txt)。
